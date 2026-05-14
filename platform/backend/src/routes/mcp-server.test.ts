@@ -2216,6 +2216,98 @@ describe("mcp server inspect route", () => {
       expect(newToolRow[0].mcpServerId).toBe(installedServer.id);
     });
 
+    test("uninstalling the last credential preserves catalog assignments for reinstall", async ({
+      makeInternalMcpCatalog,
+    }) => {
+      const { default: AgentModel } = await import("@/models/agent");
+
+      const catalog = await makeInternalMcpCatalog({
+        name: "Preserve Assignments",
+        serverType: "remote",
+        serverUrl: "http://localhost:30082/mcp",
+      });
+
+      connectAndGetToolsMock.mockResolvedValueOnce([
+        {
+          name: "tool-a",
+          description: "tool a",
+          inputSchema: { type: "object", properties: {} },
+        },
+      ]);
+
+      const firstResponse = await app.inject({
+        method: "POST",
+        url: "/api/mcp_server",
+        payload: { name: "Preserve Assignments", catalogId: catalog.id },
+      });
+      expect(firstResponse.statusCode).toBe(200);
+      const firstServer = firstResponse.json();
+
+      const personalGateway = await AgentModel.getPersonalMcpGateway(
+        user.id,
+        organizationId,
+      );
+      if (!personalGateway) throw new Error("expected personal gateway");
+
+      const [tool] = await db
+        .select({ id: schema.toolsTable.id })
+        .from(schema.toolsTable)
+        .where(eq(schema.toolsTable.catalogId, catalog.id));
+      expect(tool).toBeDefined();
+
+      const deleteResponse = await app.inject({
+        method: "DELETE",
+        url: `/api/mcp_server/${firstServer.id}`,
+      });
+      expect(deleteResponse.statusCode).toBe(200);
+
+      const assignmentsAfterDelete = await db
+        .select({ mcpServerId: schema.agentToolsTable.mcpServerId })
+        .from(schema.agentToolsTable)
+        .where(
+          and(
+            eq(schema.agentToolsTable.agentId, personalGateway.id),
+            eq(schema.agentToolsTable.toolId, tool.id),
+          ),
+        );
+      expect(assignmentsAfterDelete).toHaveLength(1);
+      expect(assignmentsAfterDelete[0].mcpServerId).toBeNull();
+
+      const toolsAfterDelete = await db
+        .select({ id: schema.toolsTable.id })
+        .from(schema.toolsTable)
+        .where(eq(schema.toolsTable.catalogId, catalog.id));
+      expect(toolsAfterDelete).toHaveLength(1);
+
+      connectAndGetToolsMock.mockResolvedValueOnce([
+        {
+          name: "tool-a",
+          description: "tool a",
+          inputSchema: { type: "object", properties: {} },
+        },
+      ]);
+
+      const secondResponse = await app.inject({
+        method: "POST",
+        url: "/api/mcp_server",
+        payload: { name: "Preserve Assignments", catalogId: catalog.id },
+      });
+      expect(secondResponse.statusCode).toBe(200);
+      const secondServer = secondResponse.json();
+
+      const assignmentsAfterReinstall = await db
+        .select({ mcpServerId: schema.agentToolsTable.mcpServerId })
+        .from(schema.agentToolsTable)
+        .where(
+          and(
+            eq(schema.agentToolsTable.agentId, personalGateway.id),
+            eq(schema.agentToolsTable.toolId, tool.id),
+          ),
+        );
+      expect(assignmentsAfterReinstall).toHaveLength(1);
+      expect(assignmentsAfterReinstall[0].mcpServerId).toBe(secondServer.id);
+    });
+
     test("team-scoped install does not auto-assign tools to the installer's personal gateway", async ({
       makeInternalMcpCatalog,
       makeTeam,

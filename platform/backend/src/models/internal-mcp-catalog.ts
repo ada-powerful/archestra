@@ -374,9 +374,12 @@ class InternalMcpCatalogModel {
     // First, find all servers associated with this catalog item
     const servers = await McpServerModel.findByCatalogId(id);
 
-    // Delete each server (which will cascade to tools)
+    // Delete each server and discard assignment/tool artifacts with the catalog.
     for (const server of servers) {
-      await McpServerModel.delete(server.id);
+      await McpServerModel.delete(server.id, {
+        preserveToolAssignments: false,
+        preserveCatalogTools: false,
+      });
     }
 
     // Then delete the catalog entry itself

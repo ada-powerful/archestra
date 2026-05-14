@@ -448,7 +448,16 @@ class McpServerModel {
     return updatedServer || null;
   }
 
-  static async delete(id: string): Promise<boolean> {
+  static async delete(
+    id: string,
+    options: {
+      preserveToolAssignments?: boolean;
+      preserveCatalogTools?: boolean;
+    } = {},
+  ): Promise<boolean> {
+    const preserveToolAssignments = options.preserveToolAssignments ?? true;
+    const preserveCatalogTools = options.preserveCatalogTools ?? true;
+
     // First, get the MCP server to find its associated secret
     const mcpServer = await McpServerModel.findById(id);
 
@@ -468,29 +477,31 @@ class McpServerModel {
       // Continue with deletion even if session cleanup fails
     }
 
-    // Clean up agent_tools that reference this server
-    // Must be done before deletion to ensure agents do not retain unusable tool assignments
-    // FK constraint would only null out the reference, not remove the assignment
-    try {
-      let deletedAgentTools = 0;
-      if (mcpServer.serverType === "local") {
-        deletedAgentTools =
-          await AgentToolModel.deleteByExecutionSourceMcpServerId(id);
-      } else {
-        deletedAgentTools =
-          await AgentToolModel.deleteByCredentialSourceMcpServerId(id);
-      }
-      if (deletedAgentTools > 0) {
-        logger.info(
-          `Deleted ${deletedAgentTools} agent tool assignments for MCP server: ${mcpServer.name}`,
+    if (!preserveToolAssignments) {
+      // Clean up agent_tools that reference this server when deleting partial
+      // installation artifacts. Normal uninstall relies on the FK to null
+      // mcpServerId so catalog assignments survive credential removal.
+      try {
+        let deletedAgentTools = 0;
+        if (mcpServer.serverType === "local") {
+          deletedAgentTools =
+            await AgentToolModel.deleteByExecutionSourceMcpServerId(id);
+        } else {
+          deletedAgentTools =
+            await AgentToolModel.deleteByCredentialSourceMcpServerId(id);
+        }
+        if (deletedAgentTools > 0) {
+          logger.info(
+            `Deleted ${deletedAgentTools} agent tool assignments for MCP server: ${mcpServer.name}`,
+          );
+        }
+      } catch (error) {
+        logger.error(
+          { err: error },
+          `Failed to clean up agent tools for MCP server ${mcpServer.name}:`,
         );
+        // Continue with deletion even if agent tool cleanup fails
       }
-    } catch (error) {
-      logger.error(
-        { err: error },
-        `Failed to clean up agent tools for MCP server ${mcpServer.name}:`,
-      );
-      // Continue with deletion even if agent tool cleanup fails
     }
 
     // For local servers, stop and remove the K8s deployment
@@ -524,7 +535,7 @@ class McpServerModel {
 
     // If the MCP server was deleted and had a catalogId, check if this was the last installation
     // If so, clean up all tools for this catalog
-    if (deleted && mcpServer.catalogId) {
+    if (deleted && mcpServer.catalogId && !preserveCatalogTools) {
       try {
         // Check if any other servers exist for this catalog
         const remainingServers = await McpServerModel.findByCatalogId(

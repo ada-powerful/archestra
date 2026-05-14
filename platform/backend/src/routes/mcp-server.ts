@@ -881,7 +881,10 @@ const mcpServerRoutes: FastifyPluginAsyncZod = async (fastify) => {
         });
       } catch (toolError) {
         // If fetching/creating tools fails, clean up everything we created
-        await McpServerModel.delete(mcpServer.id);
+        await McpServerModel.delete(mcpServer.id, {
+          preserveToolAssignments: false,
+          preserveCatalogTools: false,
+        });
 
         // Also clean up the secret if we created one
         if (createdSecretId) {
